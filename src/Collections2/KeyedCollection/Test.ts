@@ -187,6 +187,52 @@ export function test()
     rc3.set("q", 9);
     check("sum after setting pre-existing placeholder's key", rc3_sum.get(), 10);
 
+    // -- Computed over a collection re-runs on *every* change ----------------
+    // Regression: collections didn't bump `version` on dirty(), so Computed's
+    // validation treated changes after the first re-run as no-ops.
+    const mc = new MapCollection<string, number>([["a", 1]]);
+    let mc_runs = 0;
+    const mc_size = new Computed(() => { mc_runs++; return mc.get().size; });
+    check("computed over collection initial", mc_size.get(), 1);
+    mc.set("b", 2);
+    check("computed over collection after 1st change", mc_size.get(), 2);
+    mc.set("c", 3);
+    check("computed over collection after 2nd change", mc_size.get(), 3);
+    mc.delete("a");
+    check("computed over collection after 3rd change", mc_size.get(), 2);
+    check("computed over collection re-ran each time", mc_runs, 4);
+
+    // Same for a Computed over a consumer.
+    const cons_src = new MapCollection<string, number>([["a", 1]]);
+    const cons = new KeyedCollectionConsumer(0, sum_reducer, cons_src);
+    const cons_double = new Computed(() => cons.get() * 2);
+    check("computed over consumer initial", cons_double.get(), 2);
+    cons_src.set("a", 2);
+    check("computed over consumer after 1st change", cons_double.get(), 4);
+    cons_src.set("b", 3);
+    check("computed over consumer after 2nd change", cons_double.get(), 10);
+
+    // -- MappedCollection filter (fn returns EMPTY) -------------------------
+    // Regression: a filtered-out key was stored as an EMPTY entry whose consumer
+    // refs got dropped, so it becoming visible again never reached consumers.
+    const limit = new NativeSignal(2);
+    const fsrc = new MapCollection<string, number>([["a", 1], ["b", 2], ["c", 3]]);
+    const filtered = new MappedCollection(fsrc, (v) => v <= limit.get() ? v : EMPTY);
+    const filtered_sum = new KeyedCollectionConsumer(0, sum_reducer, filtered);
+    check("filter initial sum", filtered_sum.get(), 3);
+    check("filtered-out key absent from storage", filtered.get().has("c"), false);
+    limit.set(3);
+    fsrc.set("c", 3); // re-map c
+    check("filter: key becomes visible", filtered_sum.get(), 6);
+    check("filter: visible key readable", filtered.get("c"), 3);
+    limit.set(1);
+    fsrc.set("b", 2); // re-map b → filtered out
+    check("filter: key hidden again", filtered_sum.get(), 4);
+    check("filter: hidden key removed from storage", filtered.get().has("b"), false);
+    fsrc.set("b", 0);
+    check("filter: key visible again after hide", filtered_sum.get(), 4);
+    check("filter: re-shown key value", filtered.get("b"), 0);
+
     console.log(failures === 0 ? "\nAll tests passed." : `\n${failures} test(s) FAILED.`);
     if ((globalThis as any).process)
         (globalThis as any).process.exitCode = failures === 0 ? 0 : 1;

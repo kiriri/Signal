@@ -91,10 +91,16 @@ export class NativeSignal<T> extends Subscribable<T> implements StatefulSubscrib
      */
     override dirty(source: I_Subscribable<any> = this, ref?: LinkedList<any>, value?: any)
     {
-        // If it's queued for emit(), then it stands to reason that it has already
-        // propagated dirty as well.
+        // Emit already queued: don't register again, but a dependant may have read
+        // (and cleaned itself) since the last set(), so still bump the version
+        // (more negative == newer; on_emit flips the sign) and re-propagate. Clean
+        // dependants re-dirty; already-dirty Computeds early-return in O(1).
         if (this.version < 0)
+        {
+            this.version--;
+            super.dirty(source, ref);
             return this;
+        }
 
 
         // Has subscribers?

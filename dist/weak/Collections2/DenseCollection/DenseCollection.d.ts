@@ -1,16 +1,7 @@
-import { LinkedList } from "../../Core/Subscribable.js";
+import { NativeSignal, ReadonlySignal } from "../../Core/NativeSignal.js";
+import { StatefulSubscribable, Subscribable } from "../../Core/Subscribable.js";
 import { EMPTY } from "../Collection2.js";
-import { DenseCollectionConsumer } from "./DenseCollectionConsumer.js";
-export type DenseCollectionEntry<T> = {
-    value: T | typeof EMPTY;
-    subscribers: DenseCollectionEntryRef<T> | undefined;
-};
-export type DenseCollectionEntryRef<T> = {
-    next: DenseCollectionEntryRef<T>;
-    old_value: T | typeof EMPTY;
-    ref: DenseCollectionEntry<T>;
-    consumer: DenseCollectionConsumer<T, any>;
-};
+import type { DenseCollectionConsumerCore } from "./DenseCollectionConsumer.js";
 export type TypedArray = Int8Array | Uint8Array | Uint8ClampedArray | Int16Array | Uint16Array | Int32Array | Uint32Array | Float32Array | Float64Array | BigInt64Array | BigUint64Array | Float16Array;
 /**
  * Creates a shallow clone of anything array-like (Array, TypedArray, arguments,
@@ -20,10 +11,100 @@ export type TypedArray = Int8Array | Uint8Array | Uint8ClampedArray | Int16Array
  */
 export declare function cloneArrayLike<T>(source: ArrayLike<T>): T[];
 export declare function cloneArrayLike<A extends TypedArray>(source: A): A;
-export declare abstract class DenseCollection<T, ITERATOR extends Iterable<DenseCollectionEntry<T>> = Iterable<DenseCollectionEntry<T>>> {
-    value: T extends number ? Array<T> | TypedArray : Array<T>;
-    consumers?: LinkedList<DenseCollectionConsumer<T, any>>;
-    subscribe(consumer: DenseCollectionConsumer<T, any>): LinkedList<DenseCollectionConsumer<T, any, Iterable<DenseCollectionEntry<T>>>>;
-    unsubscribe(subscriber: LinkedList<DenseCollectionConsumer<T, any>>): void;
-    abstract initialize_consumer(consumer: DenseCollectionConsumer<T, any>): any;
+/**
+ * Dense collections are anything array-like: values live at contiguous integer indices
+ * `0..length-1`. Only tail mutation is supported — `push` / `pop` / in-place `set` —
+ * because splice-style operations would renumber existing slots and invalidate every
+ * downstream consumer that is keyed on a stable index.
+ *
+ * ## Storage model (Tier 2 — no per-value objects)
+ *
+ * Unlike the keyed side (one heap `Entry` per key), the dense side stores values in a
+ * single flat backing array `values` and everything reactive lives in flat, index-keyed
+ * parallel arrays on the consumers. There is *no* object allocated per value.
+ *
+ * The backing array only ever grows (V8 grows it geometrically as we `push`). `pop`
+ * decrements the logical `_length` but leaves the physical slot in place so the capacity
+ * is reused by the next `push` — the array never shrinks. `values.length` is therefore
+ * the high-water capacity; `_length` is the live count. All reads honor `_length`, so a
+ * stale value sitting in a popped-but-not-yet-overwritten slot is never observed.
+ *
+ * A change at index `i` is broadcast to consumers by index (`core.mark_dirty(i)`); the
+ * consumer records the change in its own flat state and reduces it lazily on `poll`. A
+ * removal is not a distinct signal — a consumer detects it by finding a dirty index that
+ * has fallen at or beyond the current `_length`.
+ */
+export declare abstract class DenseCollection<T> extends Subscribable<T[]> implements StatefulSubscribable<T[]> {
+    /**
+     * Flat backing store. Physical length (`values.length`) is the high-water capacity
+     * and never shrinks; slots at/after `_length` are stale and never read. Stored
+     * packed (we only ever overwrite existing slots or `push` at the tail) so a numeric
+     * `T` keeps V8's fast packed-elements representation.
+     *
+     * Public because consumers and mappers read it directly on the poll hot path; treat
+     * it (and `_length`) as internal — do not mutate from outside the collection.
+     */
+    values: T[];
+    /** Live element count. `values.length - _length` slots are reusable dead capacity. */
+    _length: number;
+    /** Consumers to broadcast per-index changes to. Array (not linked list) for cache-friendly iteration; O(1) swap-removal on dispose via `core.consumerIndex`. */
+    consumers: DenseCollectionConsumerCore<T, any>[];
+    /**
+     * Lazily allocated, sparse: `signals[i]` is the memoized per-index `ref(i)` signal,
+     * or undefined. The collection drives it directly from `set`/`push`/`pop`. `undefined`
+     * (via the EMPTY convention on the signal's value) means index `i` is currently at or
+     * beyond `_length` — i.e. that positional slot has fallen off the live end.
+     */
+    protected signals?: (NativeSignal<T | undefined> | undefined)[];
+    /** Look up the live value at an index (no dependency tracking). EMPTY if out of range. */
+    protected raw(index: number): T | typeof EMPTY;
+    /**
+     * The number of live slots. Settles any lazy upstream first (a mapper only
+     * reconciles its length on settle) and tracks as a whole-collection dependency —
+     * length changes on every push/pop. Internal code reads `_length` directly.
+     */
+    get length(): number;
+    /**
+     * Append a value and return its index (a stable O(1) write handle: `set(index, …)`).
+     * Reuses dead capacity left by earlier pops before growing the backing array.
+     */
+    push(value: T): number;
+    /**
+     * Remove and return the last value (or `undefined` if empty). The slot is left in the
+     * backing array (capacity is reused, never shrunk); consumers learn of the removal by
+     * seeing the dirtied index sit at/beyond the new `_length`.
+     */
+    pop(): T | undefined;
+    /** Overwrite the value at an existing index. Out-of-range indices are rejected — grow with `push`. */
+    set(index: number, value: T): void;
+    /**
+     * A readonly signal tracking the value at *positional slot* `index`. It only updates
+     * when this exact index changes (see `set`/`push`/`pop`), so depending on it doesn't
+     * over-invalidate the way `get(index)` does. `index` must currently be in range.
+     *
+     * The signal is positional, not element-bound: if the slot is `pop`ed the signal
+     * reads `undefined`; a later `push` that refills the slot revives it with the new
+     * element's value.
+     */
+    ref(index: number): ReadonlySignal<T | undefined>;
+    /**
+     * Bump `version` on every invalidation. `Computed._validate()` decides whether to
+     * re-run by comparing each dependency's `version` with the one it last saw; without
+     * the bump, a Computed depending on this would treat every change after its first
+     * re-run as a no-op.
+     */
+    dirty(source?: any, ref?: any): void;
+    /**
+     * Bring lazily-computed upstream state up to date (see MappedArrayCollection).
+     * A plain source collection is always current, so this is a no-op.
+     */
+    settle(): void;
+    consume(consumer: {
+        core: DenseCollectionConsumerCore<T, any>;
+    }): void;
+    initialize_consumer(core: DenseCollectionConsumerCore<T, any>): void;
+    get(): T[];
+    get(index: number): T | undefined;
+    /** Materialize the live values into a fresh plain array (snapshot; excludes dead capacity). */
+    toArray(): T[];
 }

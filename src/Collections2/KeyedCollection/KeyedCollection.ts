@@ -159,6 +159,18 @@ export abstract class KeyedCollection<K, T, ITERATOR> extends Subscribable<ITERA
     }
 
     /**
+     * Bump `version` on every invalidation. `Computed._validate()` decides whether to
+     * re-run by comparing each dependency's `version` with the one it last saw; without
+     * the bump, a Computed depending on this would treat every change after its first
+     * re-run as a no-op.
+     */
+    override dirty(source?: any, ref?: any)
+    {
+        this.version++;
+        super.dirty(source, ref);
+    }
+
+    /**
      * Bring lazily-computed upstream state up to date (see MappedCollection).
      * A plain source collection is always current, so this is a no-op.
      */

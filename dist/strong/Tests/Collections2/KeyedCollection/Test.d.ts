@@ -1,1 +1,1 @@
-export declare function test(): Promise<void>;
+export declare function test(): void;

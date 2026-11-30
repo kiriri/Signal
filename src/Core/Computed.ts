@@ -273,11 +273,16 @@ export class Computed<T, CONTEXT = any> extends Subscribable<T> implements State
 
         let subscribed_to = this.subscribed_to;
         const global_listeners = EventManager.global_listeners;
+        const prev_subscribed_length = subscribed_to.length;
+
 
         // If there's just one source, then nothing can have changed.
-        // Exception : Untracked side effect. 
+        // Exception : Untracked side effect or branching. Which are antithetical.
         const fresh_dependency_length = EventManager.global_listener_length - global_listener_index;
-        if (subscribed_to.length <= 1 && fresh_dependency_length === subscribed_to.length)
+        if (   prev_subscribed_length <= 1 
+            && fresh_dependency_length === prev_subscribed_length
+            && (fresh_dependency_length === 0 || subscribed_to[0].signal === global_listeners[global_listener_index])
+        )
         {
             // Fast path: dep identity unchanged. Still must refresh `last` so the next
             // validation walk has an accurate baseline. For an empty dep set, this loop
@@ -293,8 +298,7 @@ export class Computed<T, CONTEXT = any> extends Subscribable<T> implements State
         else
         {
             // Drop all previous dependency subscriptions.
-            const l1 = subscribed_to.length;
-            for (let i = 0; i < l1; i++)
+            for (let i = 0; i < prev_subscribed_length; i++)
             {
                 let { ref, signal } = subscribed_to[i];
                 signal.unsubscribe(ref);
@@ -303,8 +307,9 @@ export class Computed<T, CONTEXT = any> extends Subscribable<T> implements State
             // Reuse the existing array slots where possible (avoid push() growing the array
             // when N is stable across runs), append where not.
             const length = EventManager.global_listener_length;
-            for (let i = global_listener_index; i < length; i++)
+            for (let j = 0; j < fresh_dependency_length; j++)
             {
+                const i = global_listener_index + j;
                 const sub = global_listeners[i];
 
                 // Make sure to release all the unused potential listeners so GC can kick in.
@@ -313,9 +318,9 @@ export class Computed<T, CONTEXT = any> extends Subscribable<T> implements State
 
                 const last = sub.version;
 
-                if (i < l1)
+                if (j < prev_subscribed_length)
                 {
-                    let existing = subscribed_to[i];
+                    let existing = subscribed_to[j];
                     existing.ref = sub.depend(this);
                     existing.signal = sub;
                     existing.last = last;
@@ -329,8 +334,8 @@ export class Computed<T, CONTEXT = any> extends Subscribable<T> implements State
             }
 
             // Shrink if we have fewer dependencies this time around.
-            if (length < l1)
-                subscribed_to.length = length;
+            if (fresh_dependency_length < prev_subscribed_length)
+                subscribed_to.length = fresh_dependency_length;
 
         }
 

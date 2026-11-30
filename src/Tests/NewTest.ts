@@ -1107,4 +1107,44 @@ tests.push(async function reduceReactiveTest()
     console.log("Reduce reactive test done");
 });
 
+/**
+ * A Computed must see every set() on its source, even while the source has a queued emit pending.
+ * Any value subscriber (e.g. a UI binding like <progress value={b}>) puts `b` on the queued-emit path.
+ * Regression: the second set() before the queued emit flushed hit the "emit already queued" early return
+ * in dirty(), so `cb` was never marked dirty again and stayed stale until a later set().
+ */
+tests.push(async function computedSeesSetsWhileEmitQueuedTest()
+{
+    const b = new NativeSignal(0);
+    const cb = new Computed(() => b.get() * 2);
+
+    const received: number[] = [];
+    const binding = (_: unknown, value: number) => { received.push(value); };
+    b.subscribe(binding as any);
+
+    assertValue(0, cb);                  // first evaluation, cb depends on b
+
+    b.set(1);                            // emit queued, cb marked dirty
+    assertValue(2, cb);                  // recomputes, cb clean again
+
+    b.set(2);                            // emit still queued -> must still dirty cb
+    assertValue(4, cb);
+
+    await wait(0);                       // let the queued emit run
+    assertValue(4, cb);
+
+    await wait(100);
+    assertValue(4, cb);
+    assertValue(2, b);
+
+    b.set(3);
+    assertValue(6, cb);
+
+    await wait(0);
+    if (received[received.length - 1] !== 3)
+        throw new Error("subscriber did not receive latest value: " + received);
+
+    console.log("Computed sees sets while emit queued test done");
+});
+
 runTests();

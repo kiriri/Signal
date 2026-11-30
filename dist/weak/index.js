@@ -202,9 +202,9 @@ class NativeSignal {
         value !== this._value && (this._value = value, this.dirty(this, void 0, value));
     }
     dirty(source = this, ref, value) {
-        return this.version < 0 || (void 0 !== this.subscribers ? (this.version = -this.version - 1, 
+        return this.version < 0 ? (this.version--, this.__base_dirty(source, ref), this) : (void 0 !== this.subscribers ? (this.version = -this.version - 1, 
         EventManager.register_async_emit(this.on_emit, this), this.__base_dirty(source, ref)) : this.dependants && (this.version++, 
-        this.__base_dirty(source, ref))), this;
+        this.__base_dirty(source, ref)), this);
     }
     on_emit(context) {
         context.version = -context.version, context.emit(context._value);
@@ -258,6 +258,263 @@ function detached(fn) {
     EventManager.global_listen = 0;
     const res = fn();
     return EventManager.global_listen = real_listener_count, res;
+}
+
+const EMPTY$1 = Symbol("EMPTY");
+
+new class {
+    value;
+    constructor(base) {
+        this.value = base;
+    }
+}(new Array);
+
+class KeyedCollectionEntrySignal extends NativeSignal {
+    source;
+    key;
+    constructor(source, key, value) {
+        super(value), this.source = source, this.key = key;
+    }
+}
+
+class KeyedCollectionEntry {
+    source;
+    key;
+    value;
+    subscribers;
+    signal;
+    constructor(source, key, value, subscribers) {
+        this.source = source, this.key = key, this.value = value, this.subscribers = subscribers;
+    }
+    set(value) {
+        this.value = value;
+        let subscriber = this.subscribers;
+        for (this.subscribers = void 0; subscriber; ) {
+            const next = subscriber.next, consumer = subscriber.consumer, head = consumer.is_dirty;
+            subscriber.prev = void 0, subscriber.next = head, consumer.is_dirty = subscriber, 
+            void 0 !== head ? head.prev = subscriber : consumer.dirty(), subscriber = next;
+        }
+        void 0 !== this.signal && this.signal.set(value === EMPTY$1 ? void 0 : value), this.source.dirty();
+    }
+}
+
+class KeyedCollectionEntryRef {
+    prev;
+    next;
+    old_value;
+    ref;
+    consumer;
+    constructor(prev, next, old_value, ref, consumer) {
+        this.prev = prev, this.next = next, this.old_value = old_value, this.ref = ref, 
+        this.consumer = consumer;
+    }
+}
+
+class KeyedCollection extends Subscribable {
+    consumers;
+    ref(key) {
+        let entry = this.entry(key);
+        return void 0 === entry && (entry = this.create_entry(key, EMPTY$1)), void 0 === entry.signal && (entry.signal = new KeyedCollectionEntrySignal(this, key, entry.value === EMPTY$1 ? void 0 : entry.value)), 
+        entry.signal;
+    }
+    dirty(source, ref) {
+        this.version++, super.dirty(source, ref);
+    }
+    settle() {}
+    consume(consumer) {
+        const new_list_item = {
+            consumer: consumer.core,
+            next: this.consumers,
+            prev: void 0,
+            source: this
+        };
+        return void 0 !== this.consumers && (this.consumers.prev = new_list_item), this.consumers = new_list_item, 
+        this.initialize_consumer(consumer.core), consumer.core.refs2.push(new_list_item), 
+        new_list_item;
+    }
+    initialize_consumer(consumer) {
+        for (const entry of this.entries()) {
+            const ref = new KeyedCollectionEntryRef(void 0, consumer.is_dirty, EMPTY$1, entry, consumer);
+            void 0 !== consumer.is_dirty && (consumer.is_dirty.prev = ref), consumer.is_dirty = ref;
+        }
+    }
+    entry_added(entry) {
+        let consumer = this.consumers;
+        for (;consumer; ) {
+            const core = consumer.consumer, head = core.is_dirty;
+            core.is_dirty = new KeyedCollectionEntryRef(void 0, head, EMPTY$1, entry, core), 
+            void 0 !== head ? head.prev = core.is_dirty : core.dirty(), consumer = consumer.next;
+        }
+        this.dirty();
+    }
+    remove_consumer(core) {
+        for (const entry of this.entries()) {
+            let ref = entry.subscribers;
+            for (;ref; ) {
+                const next = ref.next;
+                if (ref.consumer === core) {
+                    entry.subscribers === ref && (entry.subscribers = ref.next), ref.prev && (ref.prev.next = ref.next), 
+                    ref.next && (ref.next.prev = ref.prev);
+                    break;
+                }
+                ref = next;
+            }
+        }
+    }
+    get(key) {
+        if (this.settle(), push_subscribable(this), void 0 !== key) {
+            const entry = this.entry(key);
+            return void 0 === entry || entry.value === EMPTY$1 ? void 0 : entry.value;
+        }
+        return this.value;
+    }
+}
+
+class KeyedCollectionConsumerCore extends Subscribable {
+    is_dirty;
+    _value;
+    refs2=[];
+    reducer;
+    context;
+    constructor(value, reducer, context) {
+        super(), this._value = value, this.reducer = reducer, this.context = void 0 === context ? void 0 : new WeakRef(context);
+    }
+    dirty(source, ref) {
+        this.version++, super.dirty(source, ref);
+    }
+    settle() {
+        const sources = this.refs2;
+        for (let i = 0; i < sources.length; i++) sources[i].source.settle();
+        this.is_dirty && this.poll();
+    }
+    get() {
+        const sources = this.refs2;
+        for (let i = 0; i < sources.length; i++) sources[i].source.settle();
+        return this.is_dirty && this.poll(), push_subscribable(this), this._value;
+    }
+    poll() {
+        let context;
+        if (void 0 !== this.context) {
+            const deref = this.context.deref();
+            if (void 0 === deref) return void release_core(this);
+            context = deref;
+        }
+        let dirty = this.is_dirty;
+        for (this.is_dirty = void 0; dirty; ) {
+            const next = dirty.next;
+            this._value = this.reducer(dirty, this._value, context);
+            const entry = dirty.ref;
+            if (dirty.old_value = entry.value, entry.value === EMPTY$1 && void 0 === entry.signal) dirty.prev = dirty.next = void 0; else {
+                const existing_subscribers = entry.subscribers;
+                entry.subscribers = dirty, dirty.prev = void 0, dirty.next = existing_subscribers, 
+                void 0 !== existing_subscribers && (existing_subscribers.prev = dirty);
+            }
+            dirty = next;
+        }
+    }
+}
+
+function release_core(core) {
+    core.is_dirty = void 0;
+    const refs = core.refs2;
+    for (let i = 0; i < refs.length; i++) {
+        const subscriber = refs[i];
+        subscriber.source.remove_consumer(core), subscriber.source.consumers === subscriber && (subscriber.source.consumers = subscriber.next), 
+        subscriber.next && (subscriber.next.prev = subscriber.prev), subscriber.prev && (subscriber.prev.next = subscriber.next);
+    }
+    refs.length = 0;
+}
+
+const finalizer = new FinalizationRegistry(core => {
+    const live = core.deref();
+    void 0 !== live && release_core(live);
+});
+
+class KeyedCollectionConsumer {
+    source;
+    core;
+    constructor(value, reducer, source, context) {
+        this.core = new KeyedCollectionConsumerCore(value, reducer, context), this.source = source, 
+        source.consume(this), finalizer.register(this, new WeakRef(this.core), this);
+    }
+    get() {
+        return this.core.get();
+    }
+    dispose() {
+        finalizer.unregister(this), release_core(this.core);
+    }
+}
+
+class MapCollection extends KeyedCollection {
+    value=new Map;
+    constructor(init) {
+        if (super(), init) for (const [k, v] of init) this.set(k, v);
+    }
+    entry(key) {
+        return this.value.get(key);
+    }
+    entries() {
+        return this.value.values();
+    }
+    create_entry(key, value) {
+        const entry = new KeyedCollectionEntry(this, key, value, void 0);
+        return this.value.set(key, entry), this.entry_added(entry), entry;
+    }
+    set(key, value) {
+        const entry = this.value.get(key);
+        void 0 === entry ? this.create_entry(key, value) : entry.set(value);
+    }
+    delete(key) {
+        const entry = this.value.get(key);
+        return void 0 !== entry && (void 0 === entry.signal && this.value.delete(key), entry.set(EMPTY$1), 
+        !0);
+    }
+}
+
+class RecordCollection extends KeyedCollection {
+    value={};
+    constructor(init) {
+        if (super(), init) for (const k in init) this.set(k, init[k]);
+    }
+    entry(key) {
+        return this.value[key];
+    }
+    entries() {
+        return Object.values(this.value);
+    }
+    create_entry(key, value) {
+        const entry = new KeyedCollectionEntry(this, key, value, void 0);
+        return this.value[key] = entry, this.entry_added(entry), entry;
+    }
+    set(key, value) {
+        const entry = this.value[key];
+        void 0 === entry ? this.create_entry(key, value) : entry.set(value);
+    }
+    delete(key) {
+        const entry = this.value[key];
+        return void 0 !== entry && (void 0 === entry.signal && delete this.value[key], entry.set(EMPTY$1), 
+        !0);
+    }
+}
+
+function apply(ref, current, self) {
+    const value = ref.ref.value, key = ref.ref.key, mapped = value === EMPTY$1 ? EMPTY$1 : self.fn(value, key);
+    return mapped === EMPTY$1 ? self.delete(key) : self.set(key, mapped), current;
+}
+
+class MappedCollection extends MapCollection {
+    consumer;
+    fn;
+    constructor(source, fn) {
+        super(), this.fn = fn, this.consumer = new KeyedCollectionConsumer(null, apply, source, this), 
+        this.consumer.core.depend(this);
+    }
+    settle() {
+        this.consumer.core.settle();
+    }
+    dispose() {
+        this.consumer.dispose();
+    }
 }
 
 let intervals = new Map;
@@ -441,5 +698,5 @@ function local(key, signal) {
     signal;
 }
 
-export { BufferedSubscribable, Computed, Effect, EventManager, NativeSignal, QuantizedQueue, Subscribable, detached, fixed_array, interval, local, read, to_signal };
+export { BufferedSubscribable, Computed, EMPTY$1 as EMPTY, Effect, EventManager, KeyedCollection, KeyedCollectionConsumer, KeyedCollectionConsumerCore, KeyedCollectionEntry, KeyedCollectionEntryRef, KeyedCollectionEntrySignal, MapCollection, MappedCollection, NativeSignal, QuantizedQueue, RecordCollection, Subscribable, detached, fixed_array, interval, local, read, to_signal };
 //# sourceMappingURL=index.js.map

@@ -104,6 +104,18 @@ export class DenseCollectionConsumerCore<T, O> extends Subscribable<O> implement
     }
 
     /**
+     * Bump `version` on every invalidation. `Computed._validate()` decides whether to
+     * re-run by comparing each dependency's `version` with the one it last saw; without
+     * the bump, a Computed depending on this would treat every change after its first
+     * re-run as a no-op.
+     */
+    override dirty(source?: any, ref?: any)
+    {
+        this.version++;
+        super.dirty(source, ref);
+    }
+
+    /**
      * Bring `_value` up to date: settle the source first (it may be a lazy mapper), then
      * reduce every queued index.
      */
