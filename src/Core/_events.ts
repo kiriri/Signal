@@ -65,9 +65,29 @@ export default class EventManager
         const queue = EventManager.waiting_to_emit;
         EventManager.waiting_to_emit = [];
 
-        for (let i = 0; i < queue.length; i += 2)
+        let i = 0;
+        try
         {
-            (queue[i] as Function)(queue[i + 1]);
+            for (; i < queue.length; i += 2)
+                (queue[i] as Function)(queue[i + 1]);
+        }
+        catch (e)
+        {
+            // Are there more queued functions left after the throwee?
+            if (i + 2 < queue.length)
+            {
+                // Put the remaining items in front of anything queued during this run.
+                EventManager.waiting_to_emit = queue.slice(i + 2).concat(EventManager.waiting_to_emit);
+                if (!EventManager._is_waiting)
+                {
+                    EventManager._is_waiting = true;
+                    // anything that depends on this is in this queue itself at a later point.
+                    // so queuing another microtask is likely safe if we want to surface the error in time.
+                    queueMicrotask(EventManager.#process_queue);
+                }
+            }
+
+            throw e;
         }
     }
 
