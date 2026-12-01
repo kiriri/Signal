@@ -13,7 +13,14 @@ class EventManager {
         EventManager._is_waiting = !1;
         const queue = EventManager.waiting_to_emit;
         EventManager.waiting_to_emit = [];
-        for (let i = 0; i < queue.length; i += 2) queue[i](queue[i + 1]);
+        let i = 0;
+        try {
+            for (;i < queue.length; i += 2) queue[i](queue[i + 1]);
+        } catch (e) {
+            throw i + 2 < queue.length && (EventManager.waiting_to_emit = queue.slice(i + 2).concat(EventManager.waiting_to_emit), 
+            EventManager._is_waiting || (EventManager._is_waiting = !0, queueMicrotask(EventManager.#process_queue))), 
+            e;
+        }
     }
     static flush() {
         this.#process_queue();
@@ -110,25 +117,24 @@ class Computed {
             EventManager.global_listen--;
         }
         let subscribed_to = this.subscribed_to;
-        const global_listeners = EventManager.global_listeners, fresh_dependency_length = EventManager.global_listener_length - global_listener_index;
-        if (subscribed_to.length <= 1 && fresh_dependency_length === subscribed_to.length) {
+        const global_listeners = EventManager.global_listeners, prev_subscribed_length = subscribed_to.length, fresh_dependency_length = EventManager.global_listener_length - global_listener_index;
+        if (prev_subscribed_length <= 1 && fresh_dependency_length === prev_subscribed_length && (0 === fresh_dependency_length || subscribed_to[0].signal === global_listeners[global_listener_index])) {
             if (1 === fresh_dependency_length) {
                 const entry = subscribed_to[0];
                 entry.last = entry.signal.version, global_listeners[global_listener_index] = void 0;
             }
         } else {
-            const l1 = subscribed_to.length;
-            for (let i = 0; i < l1; i++) {
+            for (let i = 0; i < prev_subscribed_length; i++) {
                 let {ref: ref, signal: signal} = subscribed_to[i];
                 signal.unsubscribe(ref);
             }
-            const length = EventManager.global_listener_length;
-            for (let i = global_listener_index; i < length; i++) {
-                const sub = global_listeners[i];
+            EventManager.global_listener_length;
+            for (let j = 0; j < fresh_dependency_length; j++) {
+                const i = global_listener_index + j, sub = global_listeners[i];
                 global_listeners[i] = void 0;
                 const last = sub.version;
-                if (i < l1) {
-                    let existing = subscribed_to[i];
+                if (j < prev_subscribed_length) {
+                    let existing = subscribed_to[j];
                     existing.ref = sub.depend(this), existing.signal = sub, existing.last = last;
                 } else subscribed_to.push({
                     signal: sub,
@@ -136,7 +142,7 @@ class Computed {
                     last: last
                 });
             }
-            length < l1 && (subscribed_to.length = length);
+            fresh_dependency_length < prev_subscribed_length && (subscribed_to.length = fresh_dependency_length);
         }
         return this._value = value, this.version = 1 - this.version, EventManager.global_listener_length = global_listener_index, 
         value;
